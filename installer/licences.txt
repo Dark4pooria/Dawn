@@ -1,0 +1,10 @@
+Dawn includes these programs and libraries, each under its own licence.
+
+Python       Python Software Foundation License.                                  https://www.python.org
+pywebview    BSD 3-Clause License.                                                https://github.com/r0x0r/pywebview
+Python.NET   MIT License.                                                         https://github.com/pythonnet/pythonnet
+WebView2     Microsoft's licence for its WebView2 SDK.                            https://aka.ms/webview2
+Inter        SIL Open Font License 1.1. The text is in lib\ui\Inter-licence.txt.  https://github.com/rsms/inter
+PyInstaller  GPLv2 or later, with an exception for the programs it packages.      https://pyinstaller.org
+
+The source code of the open ones is available at its address.

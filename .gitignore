@@ -1,0 +1,5 @@
+# Built, see README.md.
+/.venv/
+/Dawn/
+/DawnSetup.exe
+__pycache__/

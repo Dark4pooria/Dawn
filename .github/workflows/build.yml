@@ -1,0 +1,83 @@
+# Tests and builds every change. A tag such as v1.0.1 also publishes it as a release, which every installed Dawn then finds.
+name: Build
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Check that the tag matches the version
+        if: github.ref_type == 'tag'
+        shell: powershell
+        run: |
+          $version = [regex]::Match((Get-Content engine\__init__.py -Raw), 'VERSION = "([\d.]+)"').Groups[1].Value
+          if ($env:GITHUB_REF_NAME -ne "v$version") { throw "The tag is $env:GITHUB_REF_NAME, but engine/__init__.py says $version." }
+      - name: Get the tools
+        shell: powershell
+        run: |
+          python -m venv .venv
+          .venv\Scripts\python -m pip install -r requirements.txt
+          if ($LASTEXITCODE) { throw 'Installing the Python packages failed.' }
+      - name: Test
+        shell: powershell
+        run: .venv\Scripts\python -m unittest discover tests
+      - name: Build
+        shell: powershell
+        run: |
+          .\build.ps1
+          .\installer\build.ps1
+          Get-FileHash DawnSetup.exe | Format-List
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows
+          path: DawnSetup.exe
+          if-no-files-found: error
+
+  # Apart from the build, so that nothing downloaded there can change the repository.
+  release:
+    if: github.ref_type == 'tag'
+    needs: windows
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag=$(gh api "repos/$GH_REPO/git/ref/tags/$GITHUB_REF_NAME" --jq .object.sha)
+          sha256=$(sha256sum DawnSetup.exe | cut -d' ' -f1)
+          cat > notes.md <<END
+          $(gh api "repos/$GH_REPO/git/tags/$tag" --jq .message)
+
+          ## Getting it
+
+          Download \`DawnSetup.exe\` below, open it and press **Install**. For Windows 11.
+
+          **If you already have Dawn,** you don't need to do anything: it finds this version by itself.
+
+          The installer isn't signed with a paid certificate, which is why Windows may warn about it. GitHub built it from the code in this repository. Its SHA-256 checksum is \`$sha256\`.
+
+          \`update.json\` is only for Dawn's own updates.
+          END
+          # What an installed Dawn reads, see engine/itself.py.
+          jq -n --arg version "${GITHUB_REF_NAME#v}" --argjson size "$(stat -c %s DawnSetup.exe)" --arg sha256 "$sha256" '{$version, $size, $sha256}' | tee update.json
+          gh release create "$GITHUB_REF_NAME" DawnSetup.exe update.json --verify-tag --title "Dawn ${GITHUB_REF_NAME#v}" --notes-file notes.md
