@@ -34,6 +34,7 @@ class Release:
     date: str
     test: bool
     files: tuple[File, ...]
+    notes: str = ""  # as the project wrote them; notes.py makes them readable
 
 
 @dataclass(frozen=True)
@@ -41,6 +42,7 @@ class Choice:
     release: Release
     file: File | None  # None: the person has to say which of the options is theirs
     options: tuple[File, ...]
+    earlier: tuple[Release, ...] = ()  # the ones before it, newest first
 
 
 def shown(version: str) -> str:
@@ -60,10 +62,11 @@ def pick(found: list[Release], wanted: str | None) -> Choice:
     newest_first = sorted(found, key=lambda r: r.date, reverse=True)
     nightly = lambda r: bool(NIGHTLY.search(f"{r.version} {r.title}"))
     for kind in (lambda r: not r.test, lambda r: r.test and not nightly(r), lambda r: r.test):
-        for release in filter(kind, newest_first):
+        same = list(filter(kind, newest_first))
+        for i, release in enumerate(same):
             options = tuple(f for f in release.files if ARCHIVE.search(f.name) and not OTHERS.search(f.name))
             if options:
-                return Choice(release, _one(options, wanted), options)
+                return Choice(release, _one(options, wanted), options, tuple(same[i + 1:]))
     raise Problem("This project has no ZIP for Windows in its releases." if found else "This project has no releases yet.", "nothing")
 
 
@@ -131,4 +134,5 @@ def _release(entry, date, test, files) -> Release:
     version = entry["tag_name"]
     if not (isinstance(version, str) and isinstance(date, str)):
         raise TypeError
-    return Release(version, entry.get("name") or version, date, test, tuple(files))
+    notes = entry.get("body") or entry.get("description")  # GitLab calls it the description
+    return Release(version, entry.get("name") or version, date, test, tuple(files), notes if isinstance(notes, str) else "")

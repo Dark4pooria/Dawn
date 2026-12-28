@@ -55,6 +55,12 @@ class PickTests(unittest.TestCase):
         self.assertEqual(self.picked(release("v1.10", "12-09", "tool-1.10-win-opengl.zip", "tool-1.10-win-vulkan.zip"), first, shape=shape),
                          ("v1.10", "tool-1.10-win-vulkan.zip"))
 
+    def test_brings_the_earlier_releases_of_the_same_kind(self):
+        found = [release("v3", "12-20", "a.zip"), release("v3-beta", "12-19", "a.zip", test=True), release("v1", "12-01", "a.zip"), release("v2", "12-10", "a-linux.zip"),
+                 release("v4", "12-22", "a-linux.zip")]
+        choice = releases.pick(found, None)
+        self.assertEqual((choice.release.version, [r.version for r in choice.earlier]), ("v3", ["v2", "v1"]))
+
     def test_says_so_when_there_is_nothing_to_download(self):
         for found in ([], [release("v1", "12-01", "app-setup.exe")]):
             with self.assertRaises(Problem):
@@ -69,27 +75,29 @@ class AnswerTests(unittest.TestCase):
 
     def test_github(self):
         found, = self.read("https://github.com/a/b", [
-            {"tag_name": "v1.5.0", "name": "Witch Time 1.5", "draft": False, "prerelease": True, "published_at": "2026-12-25T10:00:00Z",
+            {"tag_name": "v1.5.0", "name": "Witch Time 1.5", "draft": False, "prerelease": True, "published_at": "2026-12-25T10:00:00Z", "body": "Faster",
              "assets": [{"name": "w.zip", "size": 5, "state": "uploaded", "digest": f"sha256:{SHA}", "updated_at": "2026-12-25T11:00:00Z",
                          "browser_download_url": "https://github.com/a/b/releases/download/v1.5.0/w.zip"},
                         {"name": "half.zip", "size": 0, "state": "starter", "digest": None, "updated_at": "2026-12-25T11:00:00Z",
                          "browser_download_url": "https://github.com/a/b/releases/download/v1.5.0/half.zip"}]},
             {"tag_name": "v9", "name": "", "draft": True, "prerelease": False, "published_at": None, "assets": []}])
-        self.assertEqual((found.version, found.test, found.date), ("v1.5.0", True, "2026-12-25T10:00:00Z"))
+        self.assertEqual((found.version, found.test, found.date, found.notes), ("v1.5.0", True, "2026-12-25T10:00:00Z", "Faster"))
         self.assertEqual(found.files, (releases.File("w.zip", "https://github.com/a/b/releases/download/v1.5.0/w.zip", 5, SHA, "2026-12-25T11:00:00Z"),))
 
     def test_gitlab(self):
         found, = self.read("https://gitlab.com/a/b", [
-            {"tag_name": "1.0", "name": "One", "released_at": "2026-12-01T00:00:00.000Z", "upcoming_release": False,
+            {"tag_name": "1.0", "name": "One", "released_at": "2026-12-01T00:00:00.000Z", "upcoming_release": False, "description": "Slower",
              "assets": {"links": [{"name": "tool-win.zip", "url": "https://gitlab.com/x", "direct_asset_url": "https://gitlab.com/a/b/-/releases/1.0/downloads/tool-win.zip"},
                                   {"name": "Windows download", "url": "https://gitlab.com/a/b/-/package_files/5/tool-x64.zip"},
                                   {"name": "bad", "url": "http://plain.example/tool.zip"}]}}])
+        self.assertEqual(found.notes, "Slower")
         self.assertEqual([(f.name, f.size, f.sha256) for f in found.files], [("tool-win.zip", None, None), ("tool-x64.zip", None, None)])
 
     def test_codeberg(self):
         found, = self.read("https://codeberg.org/a/b", [
-            {"tag_name": "1.0", "name": "One", "draft": False, "prerelease": False, "published_at": "2026-12-01T00:00:00Z",
+            {"tag_name": "1.0", "name": "One", "draft": False, "prerelease": False, "published_at": "2026-12-01T00:00:00Z", "body": None,
              "assets": [{"name": "t.zip", "size": 7, "created_at": "2026-12-01T00:00:00Z", "browser_download_url": "https://codeberg.org/attachments/1"}]}])
+        self.assertEqual(found.notes, "")
         self.assertEqual(found.files[0], releases.File("t.zip", "https://codeberg.org/attachments/1", 7, None, "2026-12-01T00:00:00Z"))
 
     def test_nonsense_is_a_problem_not_a_crash(self):

@@ -8,7 +8,7 @@ from unittest import mock
 from engine import package, releases
 from engine.problems import Problem
 from engine.store import Store
-from engine.updater import Updater
+from engine.updater import AT_ONCE, Updater
 from tests.helpers import make_zip, put, tree
 from tests.test_net import NetTest
 
@@ -42,7 +42,7 @@ class UpdaterTest(NetTest):
                 assets.append({"name": name, "size": len(zipped), "state": "uploaded", "updated_at": day(date),
                                "digest": "sha256:" + hashlib.sha256(zipped).hexdigest(),
                                "browser_download_url": self.page(f"/{project}/{version}/{name}", zipped)})
-            entries.append({"tag_name": version, "name": version, "draft": False, "prerelease": bool(test), "published_at": day(date), "assets": assets})
+            entries.append({"tag_name": version, "name": version, "body": f"## In {version}\n* Better", "draft": False, "prerelease": bool(test), "published_at": day(date), "assets": assets})
         self.page(f"/{project}/api", json.dumps(entries).encode())
         self.page(f"/{project}/feed", "".join(f"<entry><id>{e['tag_name']}</id><updated>{e['published_at']}</updated></entry>" for e in entries).encode())
 
@@ -374,6 +374,137 @@ class UpdateTests(UpdaterTest):
         self.assertEqual(tree(self.folder), {"a.exe": b"gtk"})
 
 
+class AloneTests(UpdaterTest):
+    """Leave this one alone."""
+
+    def setUp(self):
+        super().setUp()
+        for project in ("one", "two"):
+            self.publish(project, ("v2", 20, {"p.zip": {"a.exe": b"new"}}))
+            self.old(self.tmp / project, {"a.exe": b"old"})
+        self.one, self.two = (self.add(p, self.tmp / p) for p in ("one", "two"))
+        self.finish()
+        self.updater.leave_alone(self.one, True)
+
+    def test_update_all_skips_it(self):
+        self.assertEqual((self.status(self.one), self.line(self.one)["alone"], self.line(self.two)["alone"]), ("alone", True, False))
+        self.update()
+        self.assertEqual((self.status(self.one), self.status(self.two)), ("alone", "done"))
+        self.assertEqual(tree(self.tmp / "one"), {"a.exe": b"old"})
+
+    def test_update_all_skips_it_too_when_it_looks_for_updates_first(self):
+        self.updater.store.checked = time.time() - 3600
+        self.update()
+        self.assertEqual((self.status(self.one), self.status(self.two)), ("alone", "done"))
+        self.assertEqual(tree(self.tmp / "one"), {"a.exe": b"old"})
+
+    def test_its_own_button_still_updates_it(self):
+        self.update(self.one)
+        self.assertEqual((self.status(self.one), tree(self.tmp / "one")), ("done", {"a.exe": b"new"}))
+        self.publish("one", ("v3", 21, {"p.zip": {"a.exe": b"newest"}}))
+        self.check()
+        self.assertEqual((self.status(self.one), self.line(self.one)["newest"]["version"]), ("alone", "v3"), "still left alone, and still shows what's new")
+
+    def test_its_own_button_works_after_a_problem(self):
+        with open(self.tmp / "one" / "a.exe", "rb"):
+            self.update(self.one)
+        self.assertEqual(self.status(self.one), "problem")
+        self.update()
+        self.assertEqual(tree(self.tmp / "one"), {"a.exe": b"old"})
+        self.updater.store.programs[self.one].feed = "again"  # so it has to look first
+        self.update(self.one)
+        self.assertEqual((self.status(self.one), tree(self.tmp / "one")), ("done", {"a.exe": b"new"}))
+
+    def test_is_remembered_and_can_be_switched_off(self):
+        self.updater.close()
+        self.start()
+        self.assertEqual(self.status(self.one), "alone")
+        self.updater.leave_alone(self.one, False)
+        self.update()
+        self.assertEqual((self.status(self.one), tree(self.tmp / "one")), ("done", {"a.exe": b"new"}))
+
+    def test_one_that_is_being_updated_has_to_be_stopped_first(self):
+        started, go_on, real = threading.Event(), threading.Event(), package.install
+        with mock.patch.object(package, "install", lambda *args: (started.set(), go_on.wait(5), real(*args))[2]):
+            self.updater.update([self.two])
+            self.assertTrue(started.wait(5))
+            with self.assertRaises(Problem):
+                self.updater.leave_alone(self.two, True)
+            go_on.set()
+            self.finish()
+        self.assertFalse(self.line(self.two)["alone"])
+
+
+class NewsTests(UpdaterTest):
+    """What's new."""
+
+    def news(self, id):
+        return [(n["version"], n["text"]) for n in self.updater.whats_new(id)]
+
+    def tool(self, *versions):
+        self.publish("tool", *((v, 20 + n, {"p.zip": {"a.exe": v.encode()}}) for n, v in reversed(list(enumerate(versions)))))
+
+    def test_tells_what_changed_before_the_update(self):
+        self.tool("v1", "v2")
+        self.old(self.folder, {"a.exe": b"something old"})
+        id = self.add()
+        self.finish()
+        self.assertEqual(self.news(id), [("v2", "# In v2\n- Better")])
+        self.assertEqual(self.updater.whats_new(id)[0]["date"], releases.seconds(day(21)))
+
+    def test_tells_about_every_version_since_yours(self):
+        self.tool("v1", "v2")
+        put(self.folder, {"a.exe": b"v2"})
+        id = self.add()
+        self.finish()
+        self.assertEqual([v for v, _ in self.news(id)], ["v2"])
+        self.tool("v1", "v2", "v3", "v4")
+        self.check()
+        self.assertEqual([v for v, _ in self.news(id)], ["v4", "v3"])
+        self.update(id)
+        self.assertEqual([v for v, _ in self.news(id)], ["v4"])
+
+    def test_long_notes_do_not_fill_the_list_file(self):
+        with mock.patch("engine.updater.NEWS_ROOM", 30):
+            self.tool(*(f"v{n}" for n in range(9)))
+            id = self.add()
+            self.finish()
+        self.assertEqual([n["version"] for n in self.updater.store.programs[id].newest["news"]], ["v8", "v7"])
+
+    def test_a_list_from_before_dawn_kept_the_notes_asks_for_them(self):
+        self.tool("v1")
+        id = self.add()
+        self.finish()
+        del self.updater.store.programs[id].newest["news"]
+        self.assertEqual(self.news(id), [])
+        self.check()
+        self.assertEqual(self.news(id), [("v1", "# In v1\n- Better")])
+
+    def test_nothing_to_tell_before_the_first_look(self):
+        id = self.add("gone")
+        self.finish()
+        self.assertEqual(self.news(id), [])
+
+
+class CloseTests(UpdaterTest):
+    def test_closes_during_a_check_of_a_long_list(self):
+        self.publish("tool", ("v1", 20, {"p.zip": {"a.exe": b"x"}}))
+        for i in range(AT_ONCE + 3):
+            self.add(folder=self.tmp / f"program {i}")
+        self.finish()
+        asking, go_on = threading.Event(), threading.Event()
+        self.updater._look = lambda program: (asking.set(), go_on.wait(10))
+        self.updater.check()
+        self.assertTrue(asking.wait(5))
+        closing = threading.Thread(target=self.updater.close, daemon=True)
+        closing.start()
+        time.sleep(0.1)
+        go_on.set()
+        closing.join(5)
+        self.assertFalse(closing.is_alive(), "still closing")
+        self.assertFalse(self.updater.busy())
+
+
 class ListTests(UpdaterTest):
     def test_adding_the_same_folder_and_link_twice(self):
         self.publish("tool", ("v1", 20, {"p.zip": {"a.exe": b"x"}}))
@@ -422,3 +553,89 @@ class ListTests(UpdaterTest):
         self.updater.compare_again(id)
         self.finish()
         self.assertEqual(self.status(id), "ready")
+
+
+class SavedListTests(UpdaterTest):
+    def setUp(self):
+        super().setUp()
+        self.saved = self.tmp / "other drive" / "Dawn list.json"
+        self.saved.parent.mkdir()
+        for project in ("one", "two"):
+            self.publish(project, ("v1", 20, {f"{project}-gl.zip": {"a.exe": b"gl"}, f"{project}-vk.zip": {"a.exe": b"vk"}}))
+        self.one, self.two = (self.add(p, self.tmp / p) for p in ("one", "two"))
+        self.finish()
+        self.updater.choose(self.one, "one-vk.zip")
+        self.finish()
+        self.updater.rename(self.one, "Björn’s Game")
+        self.updater.leave_alone(self.one, True)
+
+    def new_pc(self):
+        self.updater.close()
+        self.updater = Updater(Store(self.tmp / "new" / "programs.json"), self.tmp / "downloads")
+        self.addCleanup(self.updater.close)
+
+    def write(self, *lines):
+        self.saved.write_text(json.dumps({"programs": lines}), encoding="utf-8")
+
+    def test_the_list_comes_back_on_a_new_pc(self):
+        put(self.tmp / "one", {"a.exe": b"vk"})
+        self.assertEqual(self.updater.save_list(self.saved), 2)
+        before = self.updater.view()["programs"]
+        self.new_pc()
+        self.assertEqual(self.updater.load_list(self.saved), {"added": 2, "already": 0, "unusable": 0})
+        self.finish()
+        after = self.updater.view()["programs"]
+        for key in ("name", "folder", "page", "file", "alone"):
+            self.assertEqual([p[key] for p in after], [p[key] for p in before], key)
+        self.assertEqual([p["status"] for p in after], ["current", "choose"], "it looked at the files itself")
+        self.assertEqual(len(Store(self.tmp / "new" / "programs.json").programs), 2)
+
+    def test_what_was_in_a_folder_then_is_not_taken_for_what_is_there_now(self):
+        self.update(self.one)
+        self.updater.save_list(self.saved)
+        self.assertNotIn("installed", self.saved.read_text(encoding="utf-8"))
+        self.old(self.tmp / "one", {"a.exe": b"something else"})
+        self.new_pc()
+        self.updater.load_list(self.saved)
+        self.finish()
+        self.assertEqual([p["status"] for p in self.updater.view()["programs"]], ["alone", "choose"])
+
+    def test_loading_only_adds(self):
+        self.updater.save_list(self.saved)
+        self.updater.remove(self.two)
+        self.updater.rename(self.one, "Another name")
+        self.assertEqual(self.updater.load_list(self.saved), {"added": 1, "already": 1, "unusable": 0})
+        self.finish()
+        self.assertEqual([p["name"] for p in self.updater.view()["programs"]], ["Another name", "two"])
+        self.assertEqual(self.updater.load_list(self.saved), {"added": 0, "already": 2, "unusable": 0})
+
+    def test_a_folder_that_is_not_there_yet_is_kept(self):
+        self.write({"name": "Away", "folder": str(self.tmp / "away"), "link": "https://github.com/someone/one"})
+        self.assertEqual(self.updater.load_list(self.saved)["added"], 1)
+        self.finish()
+        line = self.updater.view()["programs"][-1]
+        self.assertEqual((line["name"], line["status"]), ("Away", "problem"))
+        self.assertIn("folder", line["problem"])
+
+    def test_lines_that_make_no_sense_are_passed_over(self):
+        good, link = str(self.tmp / "good"), "https://github.com/someone/one"
+        self.write({"name": "Good", "folder": good, "link": link, "later": 1}, 5, {"name": "No folder", "link": link}, {"name": 5, "folder": good, "link": link},
+                   {"name": " ", "folder": good + "2", "link": link}, {"name": "No site", "folder": good, "link": "nonsense"}, {"name": "Half a path", "folder": "games", "link": link},
+                   {"name": "A drive", "folder": self.tmp.anchor, "link": link}, {"name": "Windows", "folder": os.environ["SystemRoot"] + r"\System32", "link": link},
+                   {"name": "Kind", "folder": good + "3", "link": link, "kind": 5})
+        self.assertEqual(self.updater.load_list(self.saved), {"added": 1, "already": 0, "unusable": 9})
+        self.finish()
+
+    def test_other_files_are_not_a_list(self):
+        for other in (b"", b"\0" * 90, b"[1]", b"5", b'{"programs": 5}', b'{"name": "x"}', b"[" * 200_000, "Ünicode".encode("latin-1")):
+            self.saved.write_bytes(other)
+            with self.assertRaises(Problem, msg=other[:20]):
+                self.updater.load_list(self.saved)
+        self.assertEqual(len(self.updater.view()["programs"]), 2)
+
+    def test_a_crash_while_saving_leaves_the_older_copy(self):
+        self.updater.save_list(self.saved)
+        before = self.saved.read_bytes()
+        with mock.patch("os.fsync", side_effect=OSError("the power went")), self.assertRaises(OSError):
+            self.updater.save_list(self.saved)
+        self.assertEqual(self.saved.read_bytes(), before)

@@ -21,6 +21,7 @@ Python and pywebview, with the page in `ui/`.
 |---|---|
 | `engine/links.py` | Understands a repository link (GitHub, GitLab, Codeberg), and gives a program its name |
 | `engine/releases.py` | Asks for the releases and picks the file for Windows |
+| `engine/notes.py` | Turns a release's notes into plain lines |
 | `engine/package.py` | What's in a ZIP, the root folder rule, comparing with a folder, putting it in |
 | `engine/net.py` | Downloading, and reading a ZIP's table of contents without downloading it |
 | `engine/store.py` | The list, saved so that a crash can't damage it |
@@ -34,6 +35,24 @@ Python and pywebview, with the page in `ui/`.
 The newest normal release that has a file for Windows. If there is none, the newest test release that isn't a nightly.
 Names for Linux, Mac, Android, ARM, source code, diagnostics and the like are skipped. When several files are left, Dawn
 asks once and remembers the kind of file. Another one can be chosen later from the line's menu.
+
+## What's new
+
+The answer with the releases also has each release's notes. Dawn keeps those of the newest version and the ones just
+before it, at most 10,000 characters for a program, in the list's file. The window shows the notes of every version since
+the one in the folder, or only the newest when it doesn't know which one that is. Notes are Markdown and web code
+written by strangers, so the engine turns them into plain text first, and the page never treats them as code.
+
+## Leave this one alone
+
+A line with this switch on has the status "Left alone" instead of "Update ready", so **Update all** passes it over. Dawn
+still checks it and shows the newest version, and the line's own button still updates it.
+
+## A copy of the list
+
+It holds what the person gave or chose: name, folder, link, kind of file and "Leave this one alone". It doesn't hold the versions,
+because by the time it's loaded, the folders can hold something else. Dawn compares the files again instead. Loading only
+adds lines. A line whose folder isn't there is kept, because its drive may just not be connected.
 
 ## Checking without using up GitHub
 

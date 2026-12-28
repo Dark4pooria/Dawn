@@ -20,6 +20,8 @@ The installer isn't signed with a paid certificate, so Windows may warn about a 
 
 Dawn never checks in the background. It checks when you open it, which you can switch off in **Settings**, and when you press the round arrow or F5.
 
+- **What's new?** Click a program that has an update, and read what changed before you install it. **What's new** in the menu behind the three dots shows it larger.
+- **Leave this one alone**, in the same menu, makes **Update all** skip a program. Its own **Update** button still works.
 - **Your own files stay.** Only the files in the download are replaced. Settings and saved games that aren't in it are left alone.
 - **Folders in the download are understood.** If everything in the ZIP sits in one folder, Dawn copies what's inside it, not the folder itself.
 - **Several files for Windows?** Dawn asks once which one is yours, and remembers.
@@ -35,6 +37,8 @@ Dawn does this itself. When there's a newer version, it's downloaded quietly and
 ## Your list stays on your PC
 
 The list is a small file in `%LOCALAPPDATA%\Dawn`. Dawn only contacts the sites your programs come from, and GitHub for its own updates.
+
+To keep a copy, for example for a new PC, go to **Settings** and press **Save**. **Load** puts the programs from such a copy in your list. It only adds what's missing, and never removes or changes a line. Dawn then looks in the folders to see which versions you have.
 
 ## Building it
 

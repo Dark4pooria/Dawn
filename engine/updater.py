@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import asdict
 from pathlib import Path
 
-from . import links, net, package, releases
+from . import links, net, notes, package, releases
 from .problems import Problem, Stopped, in_words
 from .store import Program, Store
 
@@ -17,6 +17,9 @@ ASK_AGAIN = 24 * 3600  # seconds after which an unchanged feed isn't enough any 
 FRESH = 15 * 60  # one click looks for updates first when the last look was longer ago
 AT_ONCE = 6  # projects asked at the same time
 SPEED_OVER = 3  # seconds
+NEWS_ROOM = 10_000  # characters of release notes kept for one program, because they're in the list's file
+NEWS_VERSIONS = 10
+UPDATING = ("waiting", "downloading", "unzipping")  # what can be happening to a program that's being updated
 PASSING = ("network", "limit")  # problems that say nothing about the program itself
 
 
@@ -58,7 +61,7 @@ class Updater:
         return self._tasks > 0
 
     def updating(self) -> bool:
-        return any(now["status"] in ("waiting", "downloading", "unzipping") for now in list(self._now.values()))
+        return any(now["status"] in UPDATING for now in list(self._now.values()))
 
     def _stopper(self):
         turn = self._turn
@@ -72,8 +75,9 @@ class Updater:
         self._turn += 1
 
     def close(self) -> None:
-        self.stop()
-        self._asking.shutdown(cancel_futures=True)
+        self._asking.shutdown(wait=False)  # no new checks
+        self.stop()  # the queued ones see this and end; cancelling them would leave _checked waiting for them for ever
+        self._asking.shutdown()
         self._updating.shutdown(cancel_futures=True)
 
     def _save(self) -> None:
@@ -146,13 +150,25 @@ class Updater:
         repo, mark = links.parse(program.link), None
         if feed := releases.feed(repo):
             mark = releases.feed_mark(net.get(feed))
-            if program.newest and mark == program.feed and time.time() - program.asked < ASK_AGAIN:
+            if program.newest and "news" in program.newest and mark == program.feed and time.time() - program.asked < ASK_AGAIN:
                 return
         choice = releases.pick(releases.read(repo, net.get(releases.address(repo))), program.kind)
-        program.newest = {"version": choice.release.version, "date": choice.release.date, "options": [asdict(f) for f in choice.options]}
+        program.newest = {"version": choice.release.version, "date": choice.release.date, "options": [asdict(f) for f in choice.options],
+                          "news": self._news([choice.release, *choice.earlier])}
         if choice.file:
             self._take(program, asdict(choice.file))
         program.feed, program.asked = mark, time.time()
+
+    @staticmethod
+    def _news(found) -> list:
+        news, room = [], NEWS_ROOM
+        for release in found[:NEWS_VERSIONS]:
+            text = notes.plain(release.notes, room)
+            news.append({"version": release.version, "date": release.date, "text": text})
+            room -= len(text)
+            if room <= 0 or text.endswith(notes.CUT):
+                break
+        return news
 
     @staticmethod
     def _take(program, file) -> None:
@@ -190,7 +206,7 @@ class Updater:
     # Updating
 
     def update(self, ids=None) -> None:
-        """Without ids: everything that has an update."""
+        """Without ids: everything that has an update and isn't left alone."""
         stop = self._stopper()
         if ids is None:
             looking = any(now["status"] in ("checking", "comparing") for now in list(self._now.values()))
@@ -204,7 +220,7 @@ class Updater:
             if id in self._now:
                 continue
             self._problems.pop(id, None)
-            if self._status(program) in ("ready", "newer") and program.feed != "again":
+            if self._status(program) in ("ready", "alone", "newer") and program.feed != "again":
                 self._queue([id], stop)
             else:
                 self._start(self._updating, self._check_then_update, self.check([id]), stop, [id])
@@ -212,7 +228,8 @@ class Updater:
     def _check_then_update(self, tasks, stop, ids=None) -> None:
         wait(tasks)
         stop()
-        self._queue([i for i, p in list(self.store.programs.items()) if (ids is None or i in ids) and self._status(p) == "ready"], stop)
+        wanted = ("ready",) if ids is None else ("ready", "alone")
+        self._queue([i for i, p in list(self.store.programs.items()) if (ids is None or i in ids) and self._status(p) in wanted], stop)
 
     def _queue(self, ids, stop) -> None:
         with self._lock:
@@ -277,9 +294,8 @@ class Updater:
     def add(self, folder: str, link: str) -> str:
         repo = links.parse(link)
         place = self._place(folder)
-        for p in self.store.programs.values():
-            if p.folder.lower() == str(place).lower() and links.parse(p.link).path.lower() == repo.path.lower():
-                raise Problem(f"This is in the list already, as {p.name}.")
+        if there := self._already(place, repo):
+            raise Problem(f"This is in the list already, as {there.name}.")
         name = links.name_for(str(place), repo.name)
         if any(p.name.lower() == name.lower() for p in self.store.programs.values()):
             name = f"{name} ({repo.name})"
@@ -287,6 +303,33 @@ class Updater:
         self._save()
         self.check([program.id])
         return program.id
+
+    def _already(self, place, repo) -> Program | None:
+        return next((p for p in list(self.store.programs.values())
+                     if p.folder.lower() == str(place).lower() and links.parse(p.link).path.lower() == repo.path.lower()), None)
+
+    def save_list(self, file: Path) -> int:
+        return self.store.save_copy(file)
+
+    def load_list(self, file: Path) -> dict:
+        """Add the lines of a saved list. The ones that are here already stay as they are."""
+        new, already, lines = [], 0, self.store.read_copy(file)
+        for line in lines:
+            try:
+                name, kind, repo = line["name"].strip()[:120], line.get("kind"), links.parse(line["link"])
+                place = self._own_folder(Path(line["folder"]))  # it may be missing, such as when its drive isn't connected
+                if not name or not isinstance(kind, str | None):
+                    continue
+            except (Problem, KeyError, TypeError, AttributeError, ValueError):
+                continue
+            if self._already(place, repo):
+                already += 1
+            else:
+                new.append(self.store.add(Program(name=name, folder=str(place), link=repo.page, kind=kind, alone=line.get("alone") is True)).id)
+        if new:
+            self._save()
+            self.check(new)
+        return {"added": len(new), "already": already, "unusable": len(lines) - len(new) - already}
 
     @staticmethod
     def _place(folder: str) -> Path:
@@ -296,6 +339,12 @@ class Updater:
         place = Path(text)
         if not place.is_absolute() or not place.is_dir():
             raise Problem("That folder doesn’t exist. Choose the folder that has the program’s .exe in it.", "folder")
+        return Updater._own_folder(place)
+
+    @staticmethod
+    def _own_folder(place: Path) -> Path:
+        if not place.is_absolute():
+            raise Problem("Give the whole path of the program’s folder.", "folder")
         place = Path(os.path.abspath(place))
         windows = Path(os.environ.get("SystemRoot", r"C:\Windows"))
         if place == Path(place.anchor) or place == windows or windows in place.parents:
@@ -306,6 +355,14 @@ class Updater:
         if name.strip():
             self._program(id).name = name.strip()[:120]
             self._save()
+
+    def leave_alone(self, id: str, on: bool) -> None:
+        """Whether "Update all" skips it. Its own button still updates it."""
+        with self._lock:
+            if on and self._now.get(id, {}).get("status") in UPDATING:
+                raise Problem("Dawn is updating this one right now. Wait a moment, or press Stop first.")
+            self._program(id).alone = on
+        self._save()
 
     def remove(self, id: str) -> None:
         """Take the line off the list. The program's files stay."""
@@ -353,6 +410,13 @@ class Updater:
             program.setup = None
             self._save()
 
+    def whats_new(self, id: str) -> list:
+        """The newest version's notes, and those of the versions between it and the one in the folder, when that's known."""
+        program = self._program(id)
+        news, have = (program.newest or {}).get("news", []), program.installed
+        since = [n for n in news[1:] if have and releases.seconds(n["date"]) > releases.seconds(have["date"])]
+        return [{"version": releases.shown(n["version"]), "date": releases.seconds(n["date"]), "text": n["text"]} for n in news[:1] + since]
+
     # What the window shows
 
     def _status(self, program) -> str:
@@ -367,11 +431,13 @@ class Updater:
             return "choose"
         if program.installed:
             if program.installed["mark"] != newest["mark"] and newest["date"] >= program.installed["date"]:
-                return "ready"
+                return "alone" if program.alone else "ready"
             return "setup" if program.setup else "done" if program.id in self._done else "current"
         if program.hint:
             return "place"
-        return "newer" if program.own and program.own > releases.seconds(newest["date"]) else "ready"
+        if program.own and program.own > releases.seconds(newest["date"]):
+            return "newer"
+        return "alone" if program.alone else "ready"
 
     def view(self) -> dict:
         lines = [self._line(p) for p in list(self.store.programs.values())]
@@ -392,7 +458,7 @@ class Updater:
                 "newest": newest and {"version": releases.shown(newest["version"]), "date": releases.seconds(newest["date"]), "size": file and file["size"]},
                 "file": file and file["name"],
                 "options": [{"name": o["name"], "size": o["size"]} for o in newest["options"]] if newest and len(newest["options"]) > 1 else [],
-                "problem": self._problems.get(p.id), "hint": p.hint or None, "setup": p.setup}
+                "alone": p.alone, "news": len((newest or {}).get("news", ())), "problem": self._problems.get(p.id), "hint": p.hint or None, "setup": p.setup}
 
     def _free_room(self) -> list:
         when, room = self._room

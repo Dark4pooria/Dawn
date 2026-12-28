@@ -10,6 +10,7 @@ const LOOK = {
   checking: ["", "turning", "again", "Looking for updates"],
   comparing: ["", "turning", "again", "Comparing your files"],
   ready: ["ready", "blue", "coming", "Update ready", "Update"],
+  alone: ["", "", "alone", "Left alone", "Update"],
   waiting: ["ready", "", "waiting", "Waiting"],
   downloading: ["ready", "blue", "coming", "Downloading"],
   unzipping: ["ready", "blue", "coming", "Unzipping"],
@@ -22,7 +23,7 @@ const LOOK = {
   problem: ["asks", "alert", "trouble", "There’s a problem", "Try again"],
 };
 const EMPTY = { ready: "No updates are waiting.", good: "Nothing here yet.", asks: "Nothing needs you right now." };
-const ACTIVE = new Set(["waiting", "downloading", "unzipping"]);
+const ACTIVE = new Set(["waiting", "downloading", "unzipping"]), HAS_UPDATE = new Set(["ready", "alone"]);
 const HISTORY = 48; // speeds in the graph
 
 let state = { programs: [], drives: [] }, list = "all", picked = "", asked = false, speeds = [], timer = 0;
@@ -90,6 +91,7 @@ const site = { github: "GitHub", gitlab: "GitLab" };
 const from = (p) => `${site[p.site] || "Codeberg"}, ${p.owner}`;
 const own = (p) => [...p.id].reduce((sum, c) => sum + c.charCodeAt(0), 0) % 8; // each program keeps a colour of its own
 const share = (p) => (p.status === "unzipping" ? p.share : p.newest?.size ? p.got / p.newest.size : 0);
+const programs = (n) => `${n} program${n === 1 ? "" : "s"}`;
 const program = (id) => state.programs.find((p) => p.id === id);
 
 /* Drawing */
@@ -120,6 +122,7 @@ function draw() {
     if ($("rows").children[i] !== row.line) $("rows").insertBefore(row.line, $("rows").children[i] || null);
   });
   $("nothing").hidden = shown.length > 0;
+  $("load-here").hidden = state.programs.length > 0 || list !== "all";
   say($("nothing"), $("search").value.trim() && state.programs.length ? "No program matches your search." : list === "all"
     ? "Your list is empty. Below, choose a program’s folder and paste the link it’s downloaded from." : EMPTY[list]);
   drawBar();
@@ -169,8 +172,10 @@ function fill(r, p) {
   r.newestCell.classList.toggle("newer", p.status === "ready" || active);
   r.status.dataset.tone = tone;
   setIcon(r.icon, sign);
-  say(r.says, words, p.problem && p.status === "problem" ? p.problem : p.status === "newer" ? "Your files are newer than this release, so Dawn leaves them alone." : "");
-  say(r.end, p.status === "downloading" || p.status === "unzipping" ? `${Math.floor(share(p) * 100)}%` : ["ready", "waiting"].includes(p.status) && p.newest?.size ? bytes(p.newest.size) : "");
+  say(r.says, words, p.problem && p.status === "problem" ? p.problem : p.status === "newer" ? "Your files are newer than this release, so Dawn leaves them alone."
+    : p.status === "alone" ? "Update all skips it. Its own button still updates it." : "");
+  say(r.end, p.status === "downloading" || p.status === "unzipping" ? `${Math.floor(share(p) * 100)}%` : ["ready", "waiting", "alone"].includes(p.status) && p.newest?.size ? bytes(p.newest.size)
+    : p.alone && LOOK[p.status][0] === "good" ? "Left alone" : "");
   r.lane.hidden = !active && !done;
   r.lane.classList.toggle("full", done);
   r.lane.firstChild.style.width = done ? "" : `${share(p) * 100}%`;
@@ -218,15 +223,19 @@ function drawCard() {
 }
 
 function drawPanel() {
-  const now = state.programs.find((p) => p.status === "downloading" || p.status === "unzipping"), shown = program(picked), p = now || (shown?.status === "problem" ? shown : null);
+  const now = state.programs.find((p) => p.status === "downloading" || p.status === "unzipping"), shown = program(picked), news = !now && HAS_UPDATE.has(shown?.status);
+  const p = now || (news || shown?.status === "problem" ? shown : null);
   $("panel").hidden = !p;
   if (!p) return;
   $("steps").hidden = !now;
-  $("panel-text").hidden = Boolean(now);
+  $("panel-text").hidden = Boolean(now || news);
+  $("panel-news").hidden = !news;
+  $("panel").classList.toggle("reading", news);
   say($("panel-name"), p.name);
   say($("panel-have"), p.have.version || day(p.have.date, null) || "Unknown");
   say($("panel-get"), p.newest?.version || "–");
-  $("panel-tag").className = `tag ${now ? "" : "alert"}`;
+  $("panel-tag").className = `tag ${now || news ? "" : "alert"}`;
+  if (news) { say($("panel-tag"), "What’s new"); readNews(p, $("panel-news")); return; }
   if (!now) { say($("panel-text"), p.problem || ""); say($("panel-tag"), "Problem"); return; }
   const size = p.newest.size || 0, step = p.status === "unzipping" ? 2 : size && p.got >= size ? 1 : 0;
   say($("panel-tag"), `Step ${step + 1} of 3`);
@@ -236,6 +245,27 @@ function drawPanel() {
     line.querySelector(".lane > i").style.width = i === step ? `${(i === 1 ? 1 : share(p)) * 100}%` : i < step ? "" : "0";
     say(line.querySelector("small"), i > step ? "Next" : i === 0 ? (step ? bytes(size) : part(p.got, size)) : i < step ? "Done" : i === 1 ? "Checking" : `${Math.floor(p.share * 100)}%`);
   });
+}
+
+/* What's new: the engine sends plain lines (engine/notes.py), and they only ever become text here */
+async function readNews(p, box) {
+  const key = [p.id, p.newest.version, p.newest.date, p.have.version, p.news].join("|");
+  if (box.dataset.key === key) return;
+  box.dataset.key = key;
+  box.replaceChildren();
+  try {
+    const news = await ask("whats_new", p.id);
+    if (box.dataset.key !== key) return;
+    box.replaceChildren(...(news.length ? news.flatMap((n) => newsLines(n, news.length > 1)) : [make("p", {}, "Dawn reads this the next time it checks for updates.")]));
+    box.scrollTop = 0;
+  } catch (e) { toast(e.message); }
+}
+function newsLines({ version, date, text }, several) {
+  const lines = (text || "The project didn’t write anything about this version.").split("\n").map((line) => {
+    const [, sign, words] = line.match(/^(# |- | {2}- )?(.*)$/);
+    return make(sign === "# " ? "h4" : "p", { className: { "- ": "point", "  - ": "point below" }[sign] || "" }, words);
+  });
+  return several ? [make("h3", {}, version, make("small", {}, day(date))), ...lines] : lines;
 }
 
 function drawFoot() { // free room is counted the way Explorer counts it
@@ -256,8 +286,9 @@ function drawFoot() { // free room is counted the way Explorer counts it
 /* Picking a line */
 function pick(id, into) {
   picked = id;
+  const before = $("list").clientHeight;
   draw();
-  if (into) rows.get(id)?.line.scrollIntoView({ block: "nearest" });
+  if (into || $("list").clientHeight < before) rows.get(id)?.line.scrollIntoView({ block: "nearest" }); // what's new may have covered it
 }
 $("list").addEventListener("keydown", (e) => {
   if (e.target !== $("list")) return;
@@ -287,10 +318,16 @@ function openMenu(id, button, x, y, fromRight) {
     el.addEventListener("click", () => { closeMenu(); run(); });
     return el;
   };
+  const alone = line("alone", "Leave this one alone", attempt(() => ask("leave_alone", id, !p.alone)), ACTIVE.has(p.status));
+  alone.setAttribute("role", "menuitemcheckbox");
+  alone.setAttribute("aria-checked", String(p.alone));
+  alone.append(make("i", { className: `toggle ${p.alone ? "on" : ""}` }));
   menu.replaceChildren(
     line("folder", "Open its folder", attempt(() => ask("open_folder", id))),
     line("link", "Open its page", attempt(() => ask("open_page", id))),
+    line("news", "What’s new", () => askNews(p), !p.newest),
     make("hr"),
+    alone,
     ...(p.status === "newer" ? [line("get", "Update it anyway", () => askAnyway(p))] : []),
     ...(p.options.length > 1 && p.file ? [line("asks", "Choose another file", () => askFile(p), busy)] : []),
     line("again", "Compare its files again", attempt(() => ask("compare_again", id)), busy),
@@ -356,6 +393,12 @@ function askFile(p) {
   question({ caption: p.name, title: "Which file is yours?", text: `${p.project} ${p.newest.version} comes as ${p.options.length} files. Pick once, and it’s remembered.`, about: p, inside: [group],
     yes: "Use this file", small: false, run: attempt(() => ask("choose", p.id, group.querySelector(":checked").value)) });
 }
+function askNews(p) {
+  const box = make("div", { className: "news" });
+  question({ caption: p.name, title: `What’s new in ${p.newest.version}`, text: `${p.project}, ${day(p.newest.date)}`, about: p, inside: [box], small: false,
+    yes: "Done", no: "Open its page", refuse: attempt(() => ask("open_page", p.id)) });
+  readNews(p, box);
+}
 const askPlace = (p) => question({ caption: p.name, title: "Is this the right folder?", text: "The program isn’t directly in the folder you gave, but it is in the one below.", about: p,
   inside: [make("p", { className: "path" }, p.hint)], yes: "Use that folder", no: "Keep mine", run: attempt(() => ask("use_hint", p.id, true)), refuse: attempt(() => ask("use_hint", p.id, false)) });
 const askAnyway = (p) => question({ caption: p.name, title: "Replace your newer files?", text: `Your program is from ${day(p.have.date)}. Version ${p.newest.version} is from ${day(p.newest.date)}, so it’s older.`, about: p,
@@ -372,12 +415,39 @@ function askName(p) {
 $("settings-open").addEventListener("click", () => {
   const box = make("input", { type: "checkbox", className: "toggle", checked: state.check_on_open });
   box.addEventListener("change", () => attempt(() => ask("set_check_on_open", box.checked))());
+  const save = make("button", { type: "button", className: "button", ariaLabel: "Save my list", disabled: !state.programs.length }, "Save");
+  const load = make("button", { type: "button", className: "button", ariaLabel: "Load a saved list" }, "Load");
+  save.addEventListener("click", saveList);
+  load.addEventListener("click", loadList);
   question({ caption: "Dawn", title: "Settings", sign: "settings", no: "", yes: "Done", inside: [make("div", { className: "group" },
     make("label", { className: "option" }, "Check for updates when Dawn opens", box),
+    make("div", { className: "option" }, make("span", {}, "Your list", make("small", { id: "list-says", role: "status" }, "Keep a copy on another drive")), make("div", { className: "pair" }, save, load)),
     make("div", { className: "option" }, make("span", {}, `Dawn ${state.app.version}`, make("small", { id: "version-says", role: "status" })), make("button", { type: "button", className: "button", id: "version-do" })))] });
   $("version-do").addEventListener("click", () => attempt(() => ask(state.app.update.ready ? "restart" : "look_for_dawn"))());
   drawVersion();
 });
+
+/* A copy of the list */
+const aboutList = (text) => ($("question").open && $("list-says") ? say($("list-says"), text) : toast(text)); // a toast would be behind Settings
+async function saveList() {
+  try {
+    const saved = await ask("save_list");
+    if (saved) aboutList(`Saved ${programs(saved.programs)} in ${saved.file}`);
+  } catch (e) { aboutList(e.message); }
+}
+async function loadList() {
+  try {
+    const got = await ask("load_list");
+    if (!got) return;
+    $("question").close();
+    list = "all";
+    toast([got.added && `Added ${programs(got.added)}.`, got.already && `${programs(got.already)} ${got.already === 1 ? "was" : "were"} in your list already.`,
+      got.unusable && `${programs(got.unusable)} couldn’t be read.`].filter(Boolean).join(" ") || "There are no programs in that file.");
+    refresh();
+  } catch (e) { aboutList(e.message); }
+}
+$("load-here").addEventListener("click", loadList);
+
 function drawVersion() { // the line in Settings about Dawn itself
   if (!$("version-says")) return;
   const { step, version, share, message, ready } = state.app.update, looking = step === "looking" || step === "downloading";

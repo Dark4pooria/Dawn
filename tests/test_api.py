@@ -50,6 +50,29 @@ class ApiTests(UpdaterTest):
         start.assert_called_once_with(str(self.folder))
         browser.assert_called_once_with(self.line(id)["page"])
 
+    def test_the_list_is_saved_and_loaded_where_the_person_says(self):
+        self.publish("tool", ("v1", 20, {"tool.zip": {"a.exe": b"one"}}))
+        id = self.add()
+        self.finish()
+        file = str(self.tmp / "Dawn list.json")
+        self.api._window = mock.Mock()
+        self.api._window.create_file_dialog.return_value = None
+        self.assertEqual((self.ask("save_list")["data"], self.ask("load_list")["data"]), (None, None))
+        self.api._window.create_file_dialog.return_value = (file,)
+        self.assertEqual(self.ask("save_list")["data"], {"file": file, "programs": 1})
+        self.assertRegex(self.api._window.create_file_dialog.call_args.kwargs["save_filename"], r"^Dawn list \d{4}-\d\d-\d\d\.json$")
+        self.ask("remove", id)
+        self.assertEqual(self.ask("load_list")["data"], {"added": 1, "already": 0, "unusable": 0})
+        self.finish()
+
+    def test_whats_new_and_leaving_alone(self):
+        self.publish("tool", ("v1", 20, {"tool.zip": {"a.exe": b"one"}}))
+        id = self.add()
+        self.finish()
+        self.assertEqual([n["text"] for n in self.ask("whats_new", id)["data"]], ["# In v1\n- Better"])
+        self.assertTrue(self.ask("leave_alone", id, True)["ok"])
+        self.assertEqual(self.ask("state")["data"]["programs"][0]["status"], "alone")
+
     def test_opening_checks_only_when_wanted(self):
         self.publish("tool", ("v1", 20, {"tool.zip": {"a.exe": b"one"}}))
         self.add()

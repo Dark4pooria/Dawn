@@ -1,8 +1,10 @@
 """What the window can ask for. Every answer is {"ok": True, "data": …} or {"ok": False, "error": {"message", "code"}}."""
 import functools
 import os
+import time
 import traceback
 import webbrowser
+from pathlib import Path
 
 from . import APP_NAME, VERSION
 from .problems import Problem, in_words
@@ -68,6 +70,14 @@ class Api:
         self._updater.rename(id, name)
 
     @answer
+    def whats_new(self, id):
+        return self._updater.whats_new(id)
+
+    @answer
+    def leave_alone(self, id, on):
+        self._updater.leave_alone(id, bool(on))
+
+    @answer
     def remove(self, id):
         self._updater.remove(id)
 
@@ -98,6 +108,23 @@ class Api:
     def set_check_on_open(self, on):
         self._updater.store.check_on_open = bool(on)
         self._updater._save()
+
+    @answer
+    def save_list(self):
+        """Nothing when they changed their mind, as with load_list."""
+        import webview
+        file = self._pick(webview.FileDialog.SAVE, save_filename=f"Dawn list {time.strftime('%Y-%m-%d')}.json")
+        return file and {"file": file, "programs": self._updater.save_list(Path(file))}
+
+    @answer
+    def load_list(self):
+        import webview
+        file = self._pick(webview.FileDialog.OPEN)
+        return file and self._updater.load_list(Path(file))
+
+    def _pick(self, kind, **more):
+        picked = self._window and self._window.create_file_dialog(kind, file_types=("Dawn list (*.json)",), **more)
+        return picked[0] if picked else None
 
     @answer
     def browse(self):
