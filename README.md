@@ -38,7 +38,7 @@ The list is a small file in `%LOCALAPPDATA%\Dawn`. Dawn only contacts the sites 
 
 ## Building it
 
-You need Windows 11, [Python 3.12](https://www.python.org) and Git.
+You need Windows 11, [Python 3.14](https://www.python.org) and Git.
 
 ```powershell
 git clone https://github.com/Dark4pooria/Dawn
